@@ -55,12 +55,12 @@
     "@semantic-release/github": "^12.0.10",
     "@semantic-release/npm": "^13.2.0",
     "@semantic-release/release-notes-generator": "^14.1.1",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "conventional-changelog-conventionalcommits": "^9.3.1",
-    "fast-check": "^4.10.2",
+    "fast-check": "^4.11.0",
     "semantic-release": "^25.0.9",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@biomejs/biome": ">=2.5.2"
