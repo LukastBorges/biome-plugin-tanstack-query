@@ -70,12 +70,66 @@ const AsyncExpression = async function AsyncExpression() {
   return queryClient
 }
 
-// --- Not a component or hook: no `id` (upstream `isValidReactComponentOrHookName`) ---------------
-
-// Arrow functions have no `id` upstream either, so arrow components are never reported.
+// Upstream 5.108: components and hooks assigned to a variable (arrow functions, anonymous function
+// expressions) are recognized, and wrapping the client in useState keeps them valid.
 const ArrowComponent = () => {
+  const [client] = React.useState(() => new QueryClient())
+  return client
+}
+const useArrowClient = () => React.useState(() => new QueryClient())
+const AnonymousExpression = function () {
+  const [client] = React.useState(() => new QueryClient())
+  return client
+}
+const ArrowLazyInitializer = () => {
+  const [client] = React.useState(() => {
+    const client = new QueryClient()
+    return client
+  })
+  return client
+}
+const createArrowClient = () => {
+  const client = new QueryClient()
+  return client
+}
+const AsyncArrowServerComponent = async () => {
+  const client = new QueryClient()
+  return client
+}
+
+// --- Not a component or hook (upstream `isValidReactComponentOrHookName(fnName)`) ---------------
+
+// Anonymous functions that are not a variable's initializer have no name: HOC arguments, callbacks,
+// functions assigned to something else than a variable declarator.
+const MemoArrow = React.memo(() => {
   const queryClient = new QueryClient()
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+})
+let Assigned: unknown
+Assigned = () => {
+  const queryClient = new QueryClient()
+  return queryClient
+}
+describe('callback', () => {
+  const queryClient = new QueryClient()
+  return queryClient
+})
+
+// Wrapped functions are not the variable's direct initializer (as upstream). Biome keeps one level of
+// parentheses only (upstream, without parenthesized nodes, would report the doubly parenthesized one).
+const CastArrow = (() => {
+  const queryClient = new QueryClient()
+  return queryClient
+}) as () => QueryClient
+const DoublyParenthesized = ((() => {
+  const queryClient = new QueryClient()
+  return queryClient
+}))
+
+// The variable name wins over the function's own name (as upstream).
+const lowerCase = function UpperCase() {
+  const queryClient = new QueryClient()
+  return queryClient
 }
 
 // Class and object methods.
@@ -106,23 +160,17 @@ function _Component() {
   return queryClient
 }
 
-// A component nested in a non-component function: upstream looks at the OUTERMOST function only.
-// (Typical test wrappers.)
+// A component-named function nested in a non-component one is still not reported when the client is
+// created in a nested, unnamed function of it.
 function createWrapper() {
   return function Wrapper() {
-    const queryClient = new QueryClient()
+    const [queryClient] = useState(() => new QueryClient())
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   }
 }
-describe('wrapper', () => {
-  function Wrapper() {
-    const queryClient = new QueryClient()
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  }
-})
 
 // --- Created inside a nested function of the component: not once per render ---------------------
-// (Upstream reports these because it only inspects the outermost function; this port does not.)
+// (Upstream looks at the closest function since 5.108, so it does not report these either.)
 
 function LazyInitializer() {
   const [queryClient] = useState(() => {
@@ -168,24 +216,12 @@ function HandlerComponent() {
 
 function ClassInsideComponent() {
   class Holder {
-    client = new QueryClient()
     make() {
       const client = new QueryClient()
       return client
     }
   }
   return new Holder()
-}
-
-// --- Not a `const x = new QueryClient()` declaration (upstream requires a VariableDeclarator parent)
-
-function NotADeclarator() {
-  let client: QueryClient
-  client = new QueryClient()
-  const casted = new QueryClient() as QueryClient
-  const conditional = globalClient ? globalClient : new QueryClient()
-  const ref = useRef(new QueryClient())
-  return <QueryClientProvider client={client ?? casted ?? conditional ?? ref.current}>{children}</QueryClientProvider>
 }
 
 // --- Not the imported `QueryClient` identifier ---------------------------------------------------
@@ -245,13 +281,6 @@ export const AsyncInHoc = React.memo(async function AsyncInHoc() {
   return queryClient
 })
 
-// Wrapped initializers (upstream requires the `new` expression to be the declarator's direct child).
-function WrappedInitializers() {
-  const nonNull = new QueryClient()!
-  const checked = new QueryClient() satisfies QueryClient
-  return [nonNull, checked]
-}
-
 export function useTodos() {
   return useQuery({ queryKey: ['todos'], queryFn: () => [] })
 }
@@ -261,10 +290,15 @@ export {
   ShadowedByClass,
   ShadowedByParam,
   ShadowedByVariable,
-  WrappedInitializers,
   useShadowedByPlainParam,
+  AnonymousExpression,
   ArrowComponent,
+  ArrowLazyInitializer,
+  Assigned,
+  AsyncArrowServerComponent,
   AsyncExpression,
+  CastArrow,
+  DoublyParenthesized,
   ClassInsideComponent,
   Component1,
   Component2,
@@ -275,14 +309,17 @@ export {
   LazyInitializer,
   LegacyProvider,
   NamespaceImport,
-  NotADeclarator,
+  MemoArrow,
   OtherClasses,
   ServerComponent,
   _Component,
+  createArrowClient,
   createQueryClient,
   createWrapper,
   factories,
+  lowerCase,
   someFn,
+  useArrowClient,
   useMemoBlock,
   user,
 }

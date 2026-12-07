@@ -1,7 +1,7 @@
 // GENERATED FILE - DO NOT EDIT. Run `npm run build` to regenerate.
 //
 // biome-plugin-tanstack-query@1.1.1: "recommended-strict" preset.
-// Mirrors the "recommended-strict" config of @tanstack/eslint-plugin-query@5.105.0.
+// Mirrors the "recommended-strict" config of @tanstack/eslint-plugin-query@5.108.6.
 //
 // Rules: exhaustive-deps, infinite-query-property-order, mutation-property-order, no-rest-destructuring, no-unstable-deps, no-void-query-fn, prefer-query-options, stable-query-client
 //
@@ -2460,35 +2460,28 @@ pattern tanstack_query_prefer_query_options_inline_key_member() {
 //     const queryClient = new QueryClient()
 //                         ^^^^^^^^^^^^^^^^^
 //
-// Anchoring on the rare `new QueryClient` node (instead of on every variable declarator) keeps the
-// rule cheap: the checks below only run for those few nodes, cheapest first. Every check walks up
-// the tree (`within`) except the import lookup, which scans the module's top-level statements.
+// Anchoring on the rare `new QueryClient` node keeps the rule cheap: the checks below only run for
+// those few nodes, cheapest first. Every check walks up the tree (`within`) except the import lookup,
+// which scans the module's top-level statements.
 pattern tanstack_query_stable_query_client() {
   // `new QueryClient(...)` or `new QueryClient` (without an argument list). Like upstream, the callee
   // must be the bare identifier `QueryClient`: `new RQ.QueryClient()` and `new MyClient()` (an alias)
-  // are not reported.
+  // are not reported. Since upstream 5.108, the expression may sit anywhere in the function (a JSX
+  // prop, a `useRef(...)` argument, a `return`), not only as a variable initializer.
   JsNewExpression(callee = `QueryClient`) as $client where {
-    // Upstream requires the `new` expression to BE the initializer of a variable declarator (ESTree
-    // has no parenthesized-expression node, so `= (new QueryClient())` counts too). Anything wrapped
-    // around it (`useState(() => new QueryClient())`, `new QueryClient() as X`, `a ?? new
-    // QueryClient()`, `client = new QueryClient()`) is not reported. `$client` is already bound
-    // here, so `expression = $client` only accepts the declarator that directly holds this node.
-    $client <: within JsVariableDeclarator(initializer = JsInitializerClause(expression = or {
-      $client,
-      JsParenthesizedExpression(expression = $client)
-    })),
-
-    // The declaration must sit in a function whose name says it is a component or a hook ...
-    $client <: within tanstack_query_stable_query_client_component_or_hook(),
-
-    // ... and directly in it: when ANOTHER function sits between the component and the declaration
-    // (a lazy `useState(() => { const client = new QueryClient(); ... })` initializer, an effect, an
-    // event handler, a nested helper), the client is not created on every render, so the rule stays
-    // silent. (Upstream inspects the OUTERMOST function only and reports these.) The component is
-    // never nested itself, so any function-like ancestor that is nested is one of those in-between
-    // functions.
+    // The CLOSEST function around the expression must be a component or a hook (upstream
+    // `getAncestors(node).reverse().find(isFunction)`). `within` stops at the first function-like
+    // ancestor that is a component or hook; the next check rejects it if another function (a lazy
+    // `useState(() => new QueryClient())` initializer, an effect, an event handler, a nested helper)
+    // sits in between: that client is not created on every render.
+    $client <: within tanstack_query_stable_query_client_function_like() as $function where {
+      $function <: tanstack_query_stable_query_client_component_or_hook()
+    },
+    // (`within` also matches the node itself, hence the `not $function`. A function strictly inside
+    // `$function` has a shorter text, so the comparison never confuses the two.)
     $client <: not within tanstack_query_stable_query_client_function_like() as $inner where {
-      $inner <: within tanstack_query_stable_query_client_function_boundary()
+      $inner <: not $function,
+      $inner <: within $function
     },
 
     // Upstream only fires for the QueryClient of @tanstack/react-query (see detectTanstackQueryImports
@@ -2499,11 +2492,12 @@ pattern tanstack_query_stable_query_client() {
     // measurably slower in Biome 2.5.15.
     $client <: within JsModule(items = some tanstack_query_stable_query_client_react_query_import()),
 
-    // No fix. Upstream rewrites the declarator to `[client] = React.useState(() => new QueryClient())`,
-    // which assumes `React` is in scope and can add a hook after an early return or inside an `if`
-    // (breaking the rules of hooks). Biome 2.5.15 also merges every rewrite of a plugin file into the
-    // FIRST diagnostic's fix, so an "unsafe" rewrite would be applied by plain `--write` in the presets
-    // and even on `biome-ignore`d lines. Report-only is the only honest option for now.
+    // No fix. Upstream rewrites `const client = new QueryClient()` to
+    // `const [client] = React.useState(() => new QueryClient())`, which assumes `React` is in scope and
+    // can add a hook after an early return or inside an `if` (breaking the rules of hooks). Biome 2.5.15
+    // also merges every rewrite of a plugin file into the FIRST diagnostic's fix, so an "unsafe" rewrite
+    // would be applied by plain `--write` in the presets and even on `biome-ignore`d lines. Report-only
+    // is the only honest option for now.
     register_diagnostic(
       span = $client,
       message = "@tanstack/query/stable-query-client: QueryClient is not stable. It should be either extracted from the component or wrapped in React.useState. See https://tkdodo.eu/blog/react-query-fa-qs#2-the-queryclient-is-not-stable",
@@ -2512,29 +2506,53 @@ pattern tanstack_query_stable_query_client() {
   }
 }
 
-// A non-async, non-nested function declaration or named function expression whose name starts like a
-// component (`App`) or a hook (`use`, `useClient`). Mirrors upstream
-// `isValidReactComponentOrHookName(fnAncestor.id)` + the async server-component exemption:
-//   - arrow functions, anonymous functions, `export default function () {}`, and class / object
-//     methods have no `id` upstream and are never treated as components;
-//   - `async function Page() {}` is a React Server Component, which runs once per request, so a new
-//     client there is fine.
+// A non-async function whose name starts like a component (`App`) or a hook (`use`, `useClient`).
+// Mirrors upstream `isValidReactComponentOrHookName(fnName)` + the async server-component exemption,
+// where `fnName` is the binding of the variable the function is assigned to (`const App = () => {}`,
+// `const useClient = function () {}`) or else the function's own `id`:
+//   - `const lower = function Upper() {}` is named `lower`, as upstream;
+//   - anonymous functions not assigned to a variable (`export default () => {}`, callbacks, HOC
+//     arguments such as `memo(() => {})`), and class / object methods have no name and are never
+//     treated as components;
+//   - `async function Page() {}` and `const Page = async () => {}` are React Server Components, which
+//     run once per request, so a new client there is fine.
 // Upstream's regex is /^(use|[A-Z])/, which also accepts `user()` or `useless()`; this port requires
 // the React hook naming convention instead (`use` alone, or `use` followed by an upper-case letter or
 // a digit).
 pattern tanstack_query_stable_query_client_component_or_hook() {
   or {
     JsFunctionDeclaration(id = $name),
-    JsFunctionExpression(id = $name),
-    JsFunctionExportDefaultDeclaration(id = $name)
+    JsFunctionExportDefaultDeclaration(id = $name),
+    JsFunctionExpression(),
+    JsArrowFunctionExpression()
   } as $function where {
+    // ESTree has no parenthesized-expression node, so `const App = (() => {})` is named too (one level
+    // of parentheses, like elsewhere in this port).
+    or {
+      $function <: within JsVariableDeclarator(
+        id = JsIdentifierBinding() as $name,
+        initializer = JsInitializerClause(expression = or {
+          $function,
+          JsParenthesizedExpression(expression = $function)
+        })
+      ),
+      and {
+        $function <: JsFunctionExpression(id = $name),
+        $function <: not within JsVariableDeclarator(
+          id = JsIdentifierBinding(),
+          initializer = JsInitializerClause(expression = or {
+            $function,
+            JsParenthesizedExpression(expression = $function)
+          })
+        )
+      },
+      $function <: JsFunctionDeclaration(),
+      $function <: JsFunctionExportDefaultDeclaration()
+    },
     $name <: r"(?:use(?:[A-Z0-9].*)?|[A-Z].*)",
     // The node text starts with `async` exactly when the function is async (the `export default`
     // keywords belong to the parent node).
     $function <: not r"async\b[\s\S]*",
-    // Upstream uses the outermost function ancestor: a component declared inside another function,
-    // an arrow or a method is not considered.
-    $function <: not within tanstack_query_stable_query_client_function_boundary(),
     // `QueryClient` must still be the imported class: a parameter, variable, function or class named
     // `QueryClient` inside the component shadows it (upstream reports these, as it has no scope check).
     $function <: not tanstack_query_stable_query_client_rebinds_query_client()
@@ -2570,20 +2588,6 @@ pattern tanstack_query_stable_query_client_function_like() {
     JsSetterClassMember(),
     JsSetterObjectMember(),
     JsConstructorClassMember()
-  }
-}
-
-// The parts of a function that make whatever they contain "nested in a function": every function-like
-// node keeps its statements in a JsFunctionBody, an arrow may have an expression body, and default
-// values live in the parameter lists.
-pattern tanstack_query_stable_query_client_function_boundary() {
-  or {
-    JsFunctionBody(),
-    JsArrowFunctionExpression(),
-    JsParameters(),
-    JsConstructorParameters(),
-    JsSetterClassMember(),
-    JsSetterObjectMember()
   }
 }
 
