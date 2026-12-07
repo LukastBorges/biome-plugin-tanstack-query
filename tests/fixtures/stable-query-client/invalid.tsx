@@ -3,6 +3,8 @@ import * as React from 'react'
 
 declare const children: React.ReactNode
 declare const enabled: boolean
+declare const globalClient: QueryClient | undefined
+declare function describe(name: string, fn: () => void): void
 
 export const TodosContext = React.createContext<string[]>([])
 
@@ -37,6 +39,18 @@ function Destructured() {
   const { getQueryCache } = new QueryClient() // expect: stable-query-client
   return getQueryCache()
 }
+
+// arrow functions and anonymous function expressions are named by their variable (upstream 5.108)
+const ArrowComponent = () => { const client = new QueryClient(); return client; } // expect: stable-query-client
+const useArrowClient = () => { const client = new QueryClient(); return client; } // expect: stable-query-client
+const FunctionComponent = function() { const client = new QueryClient(); return client; } // expect: stable-query-client
+const useFunctionClient = function() { const client = new QueryClient(); return client; } // expect: stable-query-client
+
+// not a variable initializer: reported without a fix (upstream 5.108)
+function JsxProp() { return <QueryClientProvider client={new QueryClient()} />; } // expect: stable-query-client
+const ArrowJsxProp = () => { return <QueryClientProvider client={new QueryClient()} />; } // expect: stable-query-client
+const ExpressionBody = () => <QueryClientProvider client={new QueryClient()} />; // expect: stable-query-client
+const useExpressionBodyClient = () => new QueryClient(); // expect: stable-query-client
 
 // --- Additional cases ----------------------------------------------------------------------------
 
@@ -141,8 +155,65 @@ export class Registry {
   static screen: unknown
 }
 
+// Anywhere in the component body, not only as a variable initializer.
+function NotADeclarator() {
+  let client: QueryClient
+  client = new QueryClient() // expect: stable-query-client
+  const casted = new QueryClient() as QueryClient // expect: stable-query-client
+  const conditional = globalClient ? globalClient : new QueryClient() // expect: stable-query-client
+  const ref = React.useRef(new QueryClient()) // expect: stable-query-client
+  const nonNull = new QueryClient()! // expect: stable-query-client
+  const checked = new QueryClient() satisfies QueryClient // expect: stable-query-client
+  const doubled = ((new QueryClient())) // expect: stable-query-client
+  return <QueryClientProvider client={client ?? casted ?? conditional ?? ref.current ?? nonNull ?? checked ?? doubled}>{children}</QueryClientProvider>
+}
+
+// A default parameter value is evaluated on every render too.
+function DefaultParameter({ client = new QueryClient() }: { client?: QueryClient }) { // expect: stable-query-client
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
+
+// The closest function is what counts (upstream 5.108): a component nested in a non-component
+// function, such as a test wrapper, is reported.
+function createWrapper() {
+  return function Wrapper() {
+    const queryClient = new QueryClient() // expect: stable-query-client
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
+}
+describe('wrapper', () => {
+  function Wrapper() {
+    const queryClient = new QueryClient() // expect: stable-query-client
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
+  const ArrowWrapper = () => {
+    const queryClient = new QueryClient() // expect: stable-query-client
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
+  return [Wrapper, ArrowWrapper]
+})
+
+// A class field initializer has no function of its own: the closest function is the component.
+function ClassField() {
+  class Holder {
+    client = new QueryClient() // expect: stable-query-client
+  }
+  return new Holder()
+}
+
+// Typed, exported and parenthesized arrow components.
+export const TypedArrow: React.FC = () => {
+  const queryClient = new QueryClient() // expect: stable-query-client
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+}
+const ParenthesizedArrow = (() => {
+  const queryClient = new QueryClient() // expect: stable-query-client
+  return queryClient
+})
+
 export function useTodos() {
   return useQuery({ queryKey: ['todos'], queryFn: () => [] })
 }
 
+export { ArrowComponent, ArrowJsxProp, ClassField, DefaultParameter, ExpressionBody, FunctionComponent, JsxProp, NotADeclarator, ParenthesizedArrow, createWrapper, useArrowClient, useExpressionBodyClient, useFunctionClient }
 export { Component, Conditional, CustomName, Screens, TypedClient, Destructured, GeneratorComponent, MultiLine, NoArguments, WithOptions, use, useDeclarationKinds, useHook }

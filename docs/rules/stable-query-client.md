@@ -16,6 +16,11 @@ its whole cache) every time that component renders.
 > Exception: creating a client inside an **async** function component (a React
 > Server Component) is fine, because it only runs once per request.
 
+A client counts as "created on every render" when the **closest** function
+around the `new QueryClient(...)` expression is a component or a hook, wherever
+the expression sits in it: a variable initializer, a JSX prop, a hook argument,
+a `return`.
+
 The diagnostic is reported on the `new QueryClient(...)` expression, with the
 upstream message:
 
@@ -47,6 +52,11 @@ export function useQueryClientSetup() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return client
 }
+
+const Root = () => <QueryClientProvider client={new QueryClient()} />
+//                                              ^^^^^^^^^^^^^^^^^ reported here
+
+const useClient = () => new QueryClient()
 ```
 
 Examples of **correct** code for this rule:
@@ -92,12 +102,20 @@ imports as it walks the file, so it misses a component that appears *above*
 the `import { QueryClient }` line, while this port reports it, as imports are
 hoisted).
 
+Mirrors `@tanstack/eslint-plugin-query` 5.108, which changed this rule: it now
+looks at the *closest* function instead of the outermost one, names arrow
+functions after their variable, and reports `new QueryClient()` anywhere in the
+component, not only as a variable initializer.
+
 What is detected, exactly like upstream:
 
-- `const|let|var <binding> = new QueryClient(...)` where the `new` expression is
-  the declarator's initializer (also `new QueryClient` without parentheses,
-  `= (new QueryClient())`, any binding pattern, every declarator of a
-  multi-declarator statement).
+- `new QueryClient(...)` (also `new QueryClient` without parentheses) anywhere
+  in the component's own code: a variable initializer (any binding pattern,
+  every declarator of a multi-declarator statement, any number of parentheses),
+  an assignment, a JSX prop, a hook argument (`useRef(new QueryClient())`), a
+  `return`, a conditional, a TS wrapper (`as`, `satisfies`, `!`), a default
+  parameter value, a class field initializer of a class declared in the
+  component.
 - Only when the file imports a **value** binding named `QueryClient` from
   exactly `@tanstack/react-query` (`import { QueryClient } ...`,
   `import Def, { QueryClient } ...`, `import { Other as QueryClient } ...`).
@@ -108,55 +126,30 @@ What is detected, exactly like upstream:
   the import are never reported, as upstream. (`import { type QueryClient }`
   is not reported either; upstream would report it, but `new` on a type-only
   import does not compile anyway.)
-- Only inside a function **declaration**, **named function expression** or
-  `export default function Name()`, whose name starts with an upper-case letter
-  (component) or is a hook name, which is **not async** and which is **not
-  nested** in another function, arrow function or method. Arrow-function
-  components, anonymous functions, class and object methods are never
-  considered (upstream looks at the function's `id`, which they do not have).
-- Components passed to a HOC (`memo(function App() {...})`), named function
-  expressions in object literals (`{ render: function Render() {...} }`) and
-  components declared in a namespace or a class `static {}` block are not
-  nested in a function, so they are reported, as upstream.
+- Only when the **closest** enclosing function is a component or a hook, and
+  is **not async**. Its name is the variable it initializes
+  (`const App = () => {}`, `const useClient = function () {}`, also typed or
+  exported), or else its own name (`function App() {}`,
+  `export default function App() {}`, `memo(function App() {})`). When both
+  exist the variable wins: `const lower = function Upper() {}` is not a
+  component. Names starting with an upper-case letter are components; see
+  below for hooks.
+- Functions without a name are never components: callbacks and HOC arguments
+  (`memo(() => {})`, `describe('...', () => {})`), `export default () => {}`,
+  functions assigned to something else than a variable declaration
+  (`App = () => {}`), class and object methods.
+- A client created in a **nested function** of the component (a lazy
+  `useState(() => { ... })` initializer, `useMemo`, an effect, an event
+  handler, a helper such as `function makeClient() {}`) is not reported: the
+  closest function is the nested one. A component nested in a non-component
+  function (a test wrapper such as `function createWrapper() { return function
+  Wrapper() { ... } }`) *is* reported.
 - Generators are not async, so `function* Gen()` is reported, as upstream.
 - Blocks inside the component (`if`, loops, `try`) do not matter: the client is
   still created on every render that reaches it.
 
 Known differences (all are **false negatives** compared with upstream, chosen
 to avoid false positives):
-
-- **Declarations inside a nested function of the component are not reported.**
-  Upstream checks the *outermost* function only, so it reports every one of
-  these. They do not create a client on every render, so this port stays
-  silent:
-
-  ```tsx
-  function App() {
-    // upstream reports both, this port reports neither
-    const [client] = useState(() => {
-      const c = new QueryClient()
-      c.setQueryDefaults(['todos'], { staleTime: 1000 })
-      return c
-    })
-    useEffect(() => {
-      const c = new QueryClient()
-      return () => c.clear()
-    }, [])
-  }
-  ```
-
-  The flip side is a real false negative: a helper defined and called inside
-  the component on every render.
-
-  ```tsx
-  function App() {
-    function makeClient() {
-      const c = new QueryClient() // not reported (upstream reports it)
-      return c
-    }
-    const client = makeClient()
-  }
-  ```
 
 - **Hook names follow React's convention.** Upstream accepts any name matching
   `/^(use|[A-Z])/`, so `function user()` or `function useless()` count as hooks.
@@ -185,35 +178,22 @@ to avoid false positives):
   }
   ```
 
-- **Only one level of parentheses** around the initializer is recognized:
-  `= (new QueryClient())` is reported, `= ((new QueryClient()))` is not
-  (upstream reports both). Biome's formatter removes such parentheses anyway.
+- **Only one level of parentheses** around a function assigned to a variable is
+  recognized: `const App = (() => {})` is a component, `const App = ((() =>
+  {}))` is not (upstream accepts both). Biome's formatter removes such
+  parentheses anyway.
 
 Shared with upstream (no scope or type information in either):
 
-- **Arrow-function components are not reported** (upstream's
-  `isValidReactComponentOrHookName` receives `null` for them). Neither are
-  components nested in a non-component function, such as test wrappers:
-
-  ```tsx
-  const App = () => {
-    const queryClient = new QueryClient() // not reported (nor upstream)
-  }
-  function createWrapper() {
-    return function Wrapper({ children }) {
-      const queryClient = new QueryClient() // not reported (nor upstream)
-      return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    }
-  }
-  ```
-
-- **Only a direct variable initializer counts.** Clients created anywhere else
-  are not reported, even when they are recreated on every render:
+- **The flip side of "closest function"**: a helper defined in the component
+  and called on every render is not reported.
 
   ```tsx
   function App() {
-    const ref = useRef(new QueryClient()) // not reported
-    return <QueryClientProvider client={new QueryClient()} /> // not reported
+    function makeClient() {
+      return new QueryClient() // not reported (nor upstream)
+    }
+    const client = makeClient()
   }
   ```
 
@@ -225,23 +205,24 @@ Shared with upstream (no scope or type information in either):
   (Next.js App Router files without `'use client'`) runs once per request, so a
   client created there is fine, but neither upstream nor this port can tell it
   apart from a client component. Suppress it, or make the component `async`.
-- **TS wrappers around the initializer** (`new QueryClient()!`,
-  `new QueryClient() satisfies QueryClient`, `<QueryClient>new QueryClient()`)
-  are not direct initializers, so they are not reported.
+- **Wrapped components are not named.** `const App = memo(() => {})` and
+  `const App = (() => {}) as FC` are not recognized: the function is not the
+  variable's direct initializer.
 
 ## Fixes
 
 None: the rule is report-only, so neither `biome lint --write` nor
 `biome lint --write --unsafe` changes anything.
 
-Upstream autofixes the declaration to
+Upstream autofixes a declaration to
 
 ```diff
 -  const queryClient = new QueryClient(options)
 +  const [queryClient] = React.useState(() => new QueryClient(options))
 ```
 
-(nothing for destructuring patterns). This port does not ship that rewrite:
+(nothing for destructuring patterns, or for a client that is not a variable
+initializer). This port does not ship that rewrite:
 
 - it assumes `React` is in scope as a value, which is often false with the
   automatic JSX runtime, so the fixed code would throw a `ReferenceError`;
@@ -301,8 +282,8 @@ either setup.
 ## Performance
 
 The rule anchors on `new QueryClient` expressions, which are rare, and checks
-the cheap, local parts first (direct initializer, enclosing component, no
-nested function) before looking at the module's imports. The shadowing check
+the cheap, local parts first (closest enclosing function, its name) before
+looking at the module's imports. The shadowing check
 walks the component only when its text mentions `QueryClient` as a whole word
 at least twice; most components mention it once (`new QueryClient()`) and
 skip it.
@@ -320,3 +301,8 @@ only):
 
 Each reported violation costs a few milliseconds plus a share that grows with
 the file size, so the cost only shows in files with many violations.
+
+The 5.108 sync (closest function, arrow components, any position) did not
+change this: on Biome 2.6.4, a 3,000-line file with 150 components runs in the
+same time with the previous and the current rule (0.06 s CPU, with 0, 2 or 15
+violations).
