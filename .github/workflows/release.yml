@@ -44,7 +44,9 @@ jobs:
     needs: ci
     if: github.repository == 'LukastBorges/biome-plugin-tanstack-query'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The publish step waits up to 30 minutes for the new version to appear on
+    # the registry (scripts/release-assets.js), on top of the release itself.
+    timeout-minutes: 45
     # Optional protection rules (required reviewers, main-only deployment
     # branches) can be added to this environment in the repository settings.
     environment:

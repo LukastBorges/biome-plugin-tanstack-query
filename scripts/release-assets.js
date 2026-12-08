@@ -38,13 +38,16 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 /**
  * Retries `load` until it returns a value: a freshly published version and its
- * attestations can take a little while to appear on the registry.
+ * attestations can take a while to appear on the registry. `npm publish` can
+ * report success long before the registry serves the version (1.1.2 appeared
+ * 21 minutes later), so the default window is 30 minutes (90 x 20 s). The
+ * release job's `timeout-minutes` in release.yml must leave room for it.
  * @template T
  * @param {string} what
  * @param {() => Promise<T | undefined>} load
  * @returns {Promise<T>}
  */
-async function eventually(what, load, { attempts = 20, delayMs = 10_000 } = {}) {
+async function eventually(what, load, { attempts = 90, delayMs = 20_000 } = {}) {
   // (`undefined` options fall back to the defaults.)
   for (let attempt = 1; ; attempt++) {
     const value = await load()
