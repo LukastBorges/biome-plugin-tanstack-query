@@ -20,7 +20,8 @@ jobs:
     name: Attach signed assets to v${{ inputs.version }}
     if: github.repository == 'LukastBorges/biome-plugin-tanstack-query'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # node scripts/release-assets.js waits up to 30 minutes for the registry.
+    timeout-minutes: 35
     permissions:
       contents: write # upload release assets
     steps:
