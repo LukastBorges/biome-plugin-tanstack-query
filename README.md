@@ -26,6 +26,7 @@ Biome does not run ESLint plugins. It does run plugins written in [GritQL](https
 
 | `biome-plugin-tanstack-query` | Mirrors `@tanstack/eslint-plugin-query` | Requires `@biomejs/biome` |
 | ----------------------------- | --------------------------------------- | ------------------------- |
+| unreleased | `5.108.7` | `>= 2.5.2` |
 | `1.1.2` and later | `5.108.6` | `>= 2.5.2` |
 | `1.1.1` | `5.105.0` | `>= 2.5.2` |
 | `1.0.3` – `1.1.0` | `5.104.5` | `>= 2.5.2` |
